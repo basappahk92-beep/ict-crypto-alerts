@@ -1,0 +1,40 @@
+name: Trade alerts
+
+on:
+  schedule:
+    - cron: '*/5 * * * *'      # every 5 minutes (GitHub may delay a few minutes at busy times)
+  workflow_dispatch:
+    inputs:
+      test:
+        description: 'Only send a test notification'
+        type: boolean
+        default: false
+
+concurrency:
+  group: alerts
+  cancel-in-progress: false
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      # remembers which setups were already announced, so you are never alerted twice
+      - uses: actions/cache@v4
+        with:
+          path: state
+          key: seen-${{ github.run_id }}
+          restore-keys: |
+            seen-
+
+      - name: Check the market and send alerts
+        run: node scripts/alerts.mjs
+        env:
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          TEST: ${{ inputs.test && '1' || '' }}
