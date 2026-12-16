@@ -1,0 +1,41 @@
+name: India trade alerts
+
+on:
+  schedule:
+    # every 5 minutes, Mon-Fri, 03:00-09:55 UTC (= 8:30 am - 3:25 pm India); the script itself skips when NSE is closed
+    - cron: '*/5 3-9 * * 1-5'
+  workflow_dispatch:
+    inputs:
+      test:
+        description: 'Only send a test notification'
+        type: boolean
+        default: false
+
+concurrency:
+  group: alerts-india
+  cancel-in-progress: false
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      # remembers which setups were already announced, so you are never alerted twice
+      - uses: actions/cache@v4
+        with:
+          path: state
+          key: seen-india-${{ github.run_id }}
+          restore-keys: |
+            seen-india-
+
+      - name: Check the Indian market and send alerts
+        run: node scripts/alerts-india.mjs
+        env:
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          TEST: ${{ inputs.test && '1' || '' }}
