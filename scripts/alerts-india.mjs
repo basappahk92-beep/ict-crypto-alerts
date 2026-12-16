@@ -63,8 +63,9 @@ globalThis.fetch = async (u, o) => {
   }
   return realFetch(u, o);
 };
-const E = new Function(`const S={mode:'day'};const HTF=${JSON.stringify(HTF)};\n${code}\nreturn { analyze, makeSignal, klines, marketOpen, inSession, sessionEnd, nm, isIdx, STOCKS, INDICES };`)();
-const { analyze, makeSignal, klines, marketOpen, inSession, sessionEnd, nm, isIdx, STOCKS, INDICES } = E;
+const E = new Function(`const S={mode:'day'};const HTF=${JSON.stringify(HTF)};\n${code}\nreturn { analyze, makeSignal, klines, marketOpen, inSession, sessionEnd, nm, isIdx, STOCKS, INDICES,
+  setMarket: typeof setMarket === 'function' ? setMarket : null, MKT: typeof MKT !== 'undefined' ? MKT : null };`)();
+const { analyze, makeSignal, klines, marketOpen, inSession, sessionEnd, nm, isIdx, STOCKS, INDICES, setMarket, MKT } = E;
 
 if (!marketOpen() && process.env.FORCE !== '1') { console.log('NSE market is closed — nothing to check.'); process.exit(0); }
 
@@ -79,6 +80,25 @@ for (const k in seen) if (seen[k].seen < now - 5 * 86400) delete seen[k];
 
 let sent = 0, ready = 0;
 const queue = [];
+
+// ---- is the WHOLE market swinging (news, crash)? then new signals pause / sizes halve, exactly like in the app ----
+if (setMarket) {
+  try {
+    const [nc, nd] = await Promise.all([klines('^NSEI', '15m', 150), klines('^NSEI', '1d', 10)]);
+    setMarket('NIFTY 50', nc, nd.length > 1 ? nd[nd.length - 1].c / nd[nd.length - 2].c - 1 : 0, 0.012, 0.02);
+  } catch (e) { console.log('market check skipped: ' + e.message); }
+  console.log('Market state:', MKT.level, MKT.txt);
+  if (MKT.level !== 'normal') {
+    const mk = `mkt|${new Date(Date.now() + 19800e3).toISOString().slice(0, 10)}|${MKT.level}`;
+    if (!seen[mk]) {
+      seen[mk] = { seen: now };
+      await ntfy(MKT.level === 'extreme' ? '🛑 Big market-wide move' : '⚠ The market is swinging',
+        MKT.txt + (MKT.level === 'extreme' ? '. New trade alerts are paused until it calms down. Check the news first.' : '. News may be driving it — use half size; stops can slip.'),
+        5, ['warning']);
+      sent++;
+    }
+  }
+}
 for (const tf of TFS) {
   if (!TFSEC[tf]) continue;
   const intra = tf === '15m';
@@ -88,7 +108,7 @@ for (const tf of TFS) {
         const [c, h] = await Promise.all([klines(s, tf, 500), klines(s, HTF[tf], 300)]);
         if (c.length < 100 || h.length < 30) return;
         const nn = tf === '1d' ? 2 : 3;
-        const g = makeSignal(c, analyze(c, nn), analyze(h, 3).trend, false, s);
+        const g = makeSignal(c, analyze(c, nn), analyze(h, 3).trend, false, s, true);
         if (g.state !== 'setup' || !g.zone) return;
         const z = g.zone, key = [s, tf, g.dir, z.kind, c[Math.min(z.i, c.length - 1)].t].join('|');
         const P = c[c.length - 1].c, L = g.dir === 'bull';
@@ -112,7 +132,7 @@ for (const tf of TFS) {
           queue.push({
             label: `${word} ${name} ${tf}`, rr,
             title: `${word} ${name} — trade ready (${tf})`,
-            msg: `Entry ${fmt(r.entry)} · Stop ${fmt(r.sl)} · Target ${fmt(r.tp1)} (${rr.toFixed(1)}×)\nValid ~${dur(until - now)} (until ${istStr(until)}). Place a limit order; skip it if not filled by then.${intra ? ' Close intraday trades before 3:15 pm.' : ''}`,
+            msg: `Entry ${fmt(r.entry)} · Stop ${fmt(r.sl)} · Target ${fmt(r.tp1)} (${rr.toFixed(1)}×)\nValid ~${dur(until - now)} (until ${istStr(until)}). Place a limit order; skip it if not filled by then.${intra ? ' Close intraday trades before 3:15 pm.' : ''}${g.size < 1 ? '\n⚠ Big price swings (possible news): use HALF your normal size.' : ''}`,
             tags: [L ? 'chart_with_upwards_trend' : 'chart_with_downwards_trend', 'bell'],
           });
         }
