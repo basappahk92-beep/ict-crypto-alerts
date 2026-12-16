@@ -47,7 +47,8 @@ if (!TOPIC && !DRY) { console.error('NTFY_TOPIC is not set'); process.exit(1); }
 const html = await (await fetch(APP + '/index.html?x=' + Date.now())).text();
 const a = html.indexOf('/* ---------- ICT analysis engine'), b = html.indexOf('/* ---------- long-term hold engine');
 if (a < 0 || b < 0) throw new Error('Could not find the analysis engine in ' + APP);
-const { analyze, makeSignal } = new Function(html.slice(a, b) + '\nreturn { analyze, makeSignal };')();
+const { analyze, makeSignal, setMarket, MKT } = new Function(html.slice(a, b) +
+  "\nreturn { analyze, makeSignal, setMarket: typeof setMarket === 'function' ? setMarket : null, MKT: typeof MKT !== 'undefined' ? MKT : null };")();
 const skipSrc = html.match(/const SKIP=(\/.*?\/);/);
 const SKIP = skipSrc ? new Function('return ' + skipSrc[1])() : /^(USDC|FDUSD|TUSD|BUSD|DAI)$/;
 
@@ -74,6 +75,25 @@ for (const k in seen) if (seen[k].seen < now - 5 * 86400) delete seen[k];
 
 let sent = 0, ready = 0;
 const queue = [];
+
+// ---- is the WHOLE crypto market swinging (news, crash)? then new signals pause / sizes halve, exactly like in the app ----
+if (setMarket) {
+  try {
+    const bc = await klines('BTCUSDT', '1h', 150);
+    setMarket('Bitcoin', bc, bc.length > 25 ? bc[bc.length - 1].c / bc[bc.length - 25].c - 1 : 0, 0.04, 0.07);
+  } catch (e) { console.log('market check skipped: ' + e.message); }
+  console.log('Market state:', MKT.level, MKT.txt);
+  if (MKT.level !== 'normal') {
+    const mk = `mkt|${new Date().toISOString().slice(0, 13)}|${MKT.level}`;   // at most once an hour
+    if (!seen[mk]) {
+      seen[mk] = { seen: now };
+      await ntfy(MKT.level === 'extreme' ? '🛑 Big crypto market move' : '⚠ Crypto market is swinging',
+        MKT.txt + (MKT.level === 'extreme' ? '. New trade alerts are paused until it calms down. Check the news first.' : '. News may be driving it — use half size; stops can slip.'),
+        5, ['warning']);
+      sent++;
+    }
+  }
+}
 for (const tf of TFS) {
   if (!TFSEC[tf]) continue;
   for (let i = 0; i < coins.length; i += 8) {
@@ -82,7 +102,7 @@ for (const tf of TFS) {
         const [c, h] = await Promise.all([klines(s, tf, 500), klines(s, HTF[tf], 300)]);
         if (c.length < 100 || h.length < 30) return;
         const nn = tf === '1d' ? 2 : 3;
-        const g = makeSignal(c, analyze(c, nn), analyze(h, 3).trend, false);
+        const g = makeSignal(c, analyze(c, nn), analyze(h, 3).trend, false, true);
         if (g.state !== 'setup' || !g.zone) return;
         const z = g.zone, key = [s, tf, g.dir, z.kind, c[Math.min(z.i, c.length - 1)].t].join('|');
         const P = c[c.length - 1].c, L = g.dir === 'bull';
@@ -105,7 +125,7 @@ for (const tf of TFS) {
           queue.push({
             label: `${L ? 'BUY' : 'SELL'} ${coin} ${tf}`, rr, until,
             title: `${L ? 'BUY' : 'SELL'} ${coin} — trade ready (${tf})`,
-            msg: `Entry ${fmt(r.entry)} · Stop ${fmt(r.sl)} · Target ${fmt(r.tp1)} (${rr.toFixed(1)}×)\nEntry order valid ~${dur(until - now)} (until ${utc(until)}). Place a limit order; skip it if not filled by then.`,
+            msg: `Entry ${fmt(r.entry)} · Stop ${fmt(r.sl)} · Target ${fmt(r.tp1)} (${rr.toFixed(1)}×)\nEntry order valid ~${dur(until - now)} (until ${utc(until)}). Place a limit order; skip it if not filled by then.${g.size < 1 ? '\n⚠ Big price swings (possible news): use HALF your normal size.' : ''}`,
             tags: [L ? 'chart_with_upwards_trend' : 'chart_with_downwards_trend', 'bell'],
           });
         }
