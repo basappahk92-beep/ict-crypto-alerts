@@ -85,6 +85,8 @@ const queue = [];
 if (setMarket) {
   try {
     const [nc, nd] = await Promise.all([klines('^NSEI', '15m', 150), klines('^NSEI', '1d', 10)]);
+    const ts = new Date(Date.now() + 19800e3), hr = ts.getUTCHours() + ts.getUTCMinutes() / 60;
+    if (!process.env.FORCE && hr >= 9.75 && Date.now() / 1000 - nc[nc.length - 1].t > 40 * 60) { console.log('Nifty has stopped printing candles — exchange holiday. Nothing to do.'); process.exit(0); }
     setMarket('NIFTY 50', nc, nd.length > 1 ? nd[nd.length - 1].c / nd[nd.length - 2].c - 1 : 0, 0.012, 0.02);
   } catch (e) { console.log('market check skipped: ' + e.message); }
   console.log('Market state:', MKT.level, MKT.txt);
